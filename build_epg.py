@@ -68,7 +68,7 @@ CHANNELS.append(("nhl.ci.hd.extra", "NHL Centre Ice Extra HD", 1215, "15405", "s
 CHANNELS.append(("nhl.ci.sd.extra", "NHL Centre Ice Extra", 1115, "9162", "s53705"))
 
 ITEM = re.compile(r'<div\b[^>]*\bid="itemheader\d+"[^>]*>')
-ATTR = re.compile(r'data-([A-Za-z0-9_]+)="([^"]*)"')
+ATTR = re.compile(r'(data-[A-Za-z0-9_]+)="([^"]*)"')
 TZSEL = re.compile(r'<option value="([A-Za-z0-9/_+\-]+)"\s+selected')
 KEEP_NAMES = {"nhl pregame", "nhl postgame"}
 
