@@ -76,14 +76,15 @@ JAR = CookieJar()
 OPENER = build_opener(HTTPCookieProcessor(JAR))
 
 
-def get(url, referer=None, tries=3):
+def get(url, referer=None, tries=3, want_url=False):
     hdrs = dict(HEADERS)
     if referer:
         hdrs["Referer"] = referer
     for attempt in range(tries):
         try:
             with OPENER.open(Request(url, headers=hdrs), timeout=45) as r:
-                return r.read().decode("utf-8", "replace")
+                body = r.read().decode("utf-8", "replace")
+                return (body, r.geturl()) if want_url else body
         except (HTTPError, URLError, TimeoutError) as e:
             if attempt == tries - 1:
                 print(f"\n  ! {url}: {e}", file=sys.stderr)
@@ -96,8 +97,29 @@ def warmup():
     get(f"{SITE}/tv-listings", referer=f"{SITE}/")
 
 
+CANON = {}
+
+
+def canonical(sid):
+    """Resolve the station's real URL once. The placeholder slug redirects
+    without the date, so days have to be appended to the redirect target."""
+    if sid in CANON:
+        return CANON[sid]
+    got = get(f"{BASE}/{sid}", referer=f"{SITE}/tv-listings", want_url=True)
+    url = None
+    if got:
+        final = got[1].split("?")[0].rstrip("/")
+        if f"/{sid}" in final:
+            url = final
+    CANON[sid] = url
+    return url
+
+
 def fetch(sid, day):
-    return get(f"{BASE}/{sid}/{day}?tz={SITE_TZ}", referer=f"{SITE}/tv-listings")
+    base = canonical(sid)
+    if not base:
+        return None
+    return get(f"{base}/{day}?tz={SITE_TZ}", referer=f"{SITE}/tv-listings")
 
 
 def page_tz(html):
