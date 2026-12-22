@@ -7,6 +7,15 @@ from TV Passport's public listings pages.
 
 Writes both a gzipped and a plain copy. Personal use. TV Passport is a TV Media
 Inc. property; be polite with --delay.
+
+Notes on the source markup:
+  * Attribute names are camelCase (data-showName, data-listingID) and there are
+    no spaces between attributes, so keys are lowercased before lookup.
+  * The tz query value must keep its literal slash; a percent-encoded zone
+    yields an empty grid with a 200 status.
+  * The site renders grids in its own zone (geolocated), so the zone is read
+    back out of the page rather than assumed.
+  * Grids run 06:00 to 06:00, so duplicate listings are suppressed by id.
 """
 
 import argparse, gzip, re, sys, time
@@ -58,15 +67,16 @@ for _n, _sid, _logo in [
 CHANNELS.append(("nhl.ci.hd.extra", "NHL Centre Ice Extra HD", 1215, "15405", "s102707"))
 CHANNELS.append(("nhl.ci.sd.extra", "NHL Centre Ice Extra", 1115, "9162", "s53705"))
 
-ITEM = re.compile(r'<div id="itemheader\d+"([^>]*)>')
-ATTR = re.compile(r'data-([a-z0-9_]+)="([^"]*)"')
+ITEM = re.compile(r'<div\b[^>]*\bid="itemheader\d+"[^>]*>')
+ATTR = re.compile(r'data-([A-Za-z0-9_]+)="([^"]*)"')
 TZSEL = re.compile(r'<option value="([A-Za-z0-9/_+\-]+)"\s+selected')
-KEEP_NAMES = {"NHL Pregame", "NHL Postgame"}
+KEEP_NAMES = {"nhl pregame", "nhl postgame"}
 
 JAR = CookieJar()
 OPENER = build_opener(HTTPCookieProcessor(JAR))
 BYTES = 0
 ERRORS = []
+ROWS = 0
 SAMPLE_DONE = False
 
 
@@ -117,10 +127,12 @@ def page_tz(html):
 
 
 def parse(html):
+    global ROWS
     tz = ZoneInfo(page_tz(html))
     out = []
     for tag in ITEM.findall(html):
-        a = dict(ATTR.findall(tag))
+        ROWS += 1
+        a = {k.lower(): v for k, v in ATTR.findall(tag)}
         st, dur = a.get("data-st"), a.get("data-duration")
         if not st or not dur:
             continue
@@ -131,7 +143,7 @@ def parse(html):
             continue
         show = a.get("data-showname", "").strip()
         ep = a.get("data-episodetitle", "").strip()
-        is_game = a.get("data-league") == "NHL" or show in KEEP_NAMES
+        is_game = a.get("data-league") == "NHL" or show.lower() in KEEP_NAMES
         title = f"{show}: {ep}" if ep else show
         if not title:
             continue
@@ -221,11 +233,12 @@ def main():
         written.append(args.plain)
 
     with open("run_stats.txt", "w", encoding="utf-8") as f:
-        f.write(f"programmes={n} channels={len(CHANNELS)} bytes={BYTES} errors={len(ERRORS)}\n")
+        f.write(f"programmes={n} rows={ROWS} channels={len(CHANNELS)} "
+                f"bytes={BYTES} errors={len(ERRORS)}\n")
         for e in ERRORS[:20]:
             f.write(e + "\n")
 
-    print(f"{n} programmes across {len(CHANNELS)} channels ({label}), "
+    print(f"{n} programmes from {ROWS} rows across {len(CHANNELS)} channels ({label}), "
           f"{BYTES} bytes fetched, {len(ERRORS)} errors -> {', '.join(written)}")
 
 
