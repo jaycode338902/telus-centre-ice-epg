@@ -1,0 +1,25 @@
+name: epg
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      city:
+        default: vancouver
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python build_epg.py --city ${{ inputs.city || 'vancouver' }} --days 8 --out epg.xml.gz --plain epg.xml
+      - run: |
+          git config user.name epg-bot
+          git config user.email epg-bot@users.noreply.github.com
+          git add epg.xml.gz epg.xml
+          git commit -m "epg $(date -u +%FT%TZ)" || exit 0
+          git push
