@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python build_epg.py --city ${{ inputs.city || 'vancouver' }} --days 8 --out epg.xml.gz --plain epg.xml
+      - run: python build_epg.py --city ${{ inputs.city || 'vancouver' }} --days 8 --hd-only --fill --out epg.xml.gz --plain epg.xml
         env:
           HTTPS_PROXY: ${{ secrets.PROXY_URL }}
           HTTP_PROXY: ${{ secrets.PROXY_URL }}
