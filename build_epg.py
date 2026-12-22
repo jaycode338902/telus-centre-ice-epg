@@ -114,8 +114,7 @@ def fetch(sid, name, day):
         return None
     body, final = got
     if sid not in CANON:
-        final = final.split("
-?")[0].rstrip("/")
+        final = final.split("?")[0].rstrip("/")
         parts = final.split("/")
         if parts and DATE.fullmatch(parts[-1]):
             parts = parts[:-1]
