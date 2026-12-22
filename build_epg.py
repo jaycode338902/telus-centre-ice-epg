@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPCookieProcessor
 from urllib.error import HTTPError, URLError
 from xml.sax.saxutils import escape, quoteattr
+from zoneinfo import ZoneInfo
 
 SITE = "https://www.tvpassport.com"
 BASE = f"{SITE}/tv-listings/stations/x"
@@ -193,5 +194,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
     main()
