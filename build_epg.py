@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Build an XMLTV guide for TELUS NHL Centre Ice (1101-1115 SD / 1201-1215 HD)
-from TV Passport's public listings pages.
+Build an XMLTV guide for TELUS NHL Centre Ice (1201-1215 HD) from TV Passport's
+public listings pages.
 
-  python3 build_epg.py --city vancouver --days 8 --hd-only --out epg.xml.gz --plain epg.xml
+  python3 build_epg.py --city vancouver --out epg.xml.gz --plain epg.xml
 
 Writes both a gzipped and a plain copy. Personal use. TV Passport is a TV Media
 Inc. property; be polite with --delay.
@@ -15,7 +15,7 @@ Notes on the source markup:
     yields an empty grid with a 200 status.
   * The site renders grids in its own zone (geolocated), so the zone is read
     back out of the page rather than assumed.
-  * Grids run 06:00 to 06:00, so duplicate listings are suppressed by id.
+  * Day grids overlap, so duplicate listings are suppressed by listing id.
 """
 
 import argparse, gzip, re, sys, time
@@ -74,13 +74,9 @@ KEEP_NAMES = {"nhl pregame", "nhl postgame"}
 
 JAR = CookieJar()
 OPENER = build_opener(HTTPCookieProcessor(JAR))
-BYTES = 0
-ERRORS = []
-ROWS = 0
-SAMPLE_DONE = False
 
 
-def get(url, referer=None, tries=4):
+def get(url, referer=None, tries=3):
     hdrs = dict(HEADERS)
     if referer:
         hdrs["Referer"] = referer
@@ -89,10 +85,8 @@ def get(url, referer=None, tries=4):
             with OPENER.open(Request(url, headers=hdrs), timeout=45) as r:
                 return r.read().decode("utf-8", "replace")
         except (HTTPError, URLError, TimeoutError) as e:
-            msg = f"HTTP {e.code} {e.reason}" if isinstance(e, HTTPError) else f"{type(e).__name__} {e}"
             if attempt == tries - 1:
-                print(f"\n  ! {url}: {msg}", file=sys.stderr)
-                ERRORS.append(f"{url} -> {msg}")
+                print(f"\n  ! {url}: {e}", file=sys.stderr)
                 return None
             time.sleep(3 * (attempt + 1))
     return None
@@ -103,16 +97,7 @@ def warmup():
 
 
 def fetch(sid, day):
-    global BYTES, SAMPLE_DONE
-    url = f"{BASE}/{sid}/{day}?tz={SITE_TZ}"
-    html = get(url, referer=f"{SITE}/tv-listings")
-    if html:
-        BYTES += len(html)
-        if not SAMPLE_DONE:
-            SAMPLE_DONE = True
-            with open("sample.html", "w", encoding="utf-8") as f:
-                f.write(html[:300000])
-    return html
+    return get(f"{BASE}/{sid}/{day}?tz={SITE_TZ}", referer=f"{SITE}/tv-listings")
 
 
 def page_tz(html):
@@ -127,11 +112,9 @@ def page_tz(html):
 
 
 def parse(html):
-    global ROWS
     tz = ZoneInfo(page_tz(html))
     out = []
     for tag in ITEM.findall(html):
-        ROWS += 1
         a = {k.lower(): v for k, v in ATTR.findall(tag)}
         st, dur = a.get("data-st"), a.get("data-duration")
         if not st or not dur:
@@ -163,7 +146,7 @@ def parse(html):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--city", default="vancouver", choices=CITIES)
-    p.add_argument("--days", type=int, default=8)
+    p.add_argument("--days", type=int, default=3)
     p.add_argument("--delay", type=float, default=1.5)
     p.add_argument("--out", default="epg.xml.gz")
     p.add_argument("--plain", default="epg.xml")
@@ -231,15 +214,7 @@ def main():
         with open(args.plain, "w", encoding="utf-8") as f:
             f.write(xml)
         written.append(args.plain)
-
-    with open("run_stats.txt", "w", encoding="utf-8") as f:
-        f.write(f"programmes={n} rows={ROWS} channels={len(CHANNELS)} "
-                f"bytes={BYTES} errors={len(ERRORS)}\n")
-        for e in ERRORS[:20]:
-            f.write(e + "\n")
-
-    print(f"{n} programmes from {ROWS} rows across {len(CHANNELS)} channels ({label}), "
-          f"{BYTES} bytes fetched, {len(ERRORS)} errors -> {', '.join(written)}")
+    print(f"{n} programmes across {len(CHANNELS)} channels ({label}) -> {', '.join(written)}")
 
 
 if __name__ == "__main__":
