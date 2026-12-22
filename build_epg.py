@@ -5,32 +5,41 @@ from TV Passport's public listings pages.
 
   python3 build_epg.py --city vancouver --days 8 --out epg.xml.gz --plain epg.xml
 
-Writes both a gzipped and a plain copy. Point your panel at whichever one it
-accepts; the .xml is the fallback when a player mishandles gzip from a generic
-host. Personal use. TV Passport is a TV Media Inc. property; be polite with
---delay.
+Writes both a gzipped and a plain copy. Personal use. TV Passport is a TV Media
+Inc. property; be polite with --delay.
 """
 
 import argparse, gzip, re, sys, time
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
-from urllib.request import Request, urlopen
+from http.cookiejar import CookieJar
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener, HTTPCookieProcessor
 from urllib.error import HTTPError, URLError
 from xml.sax.saxutils import escape, quoteattr
 
-BASE = "https://www.tvpassport.com/tv-listings/stations/x"
-UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+SITE = "https://www.tvpassport.com"
+BASE = f"{SITE}/tv-listings/stations/x"
 
-# city -> (tz, label)
+HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+    "Accept": ("text/html,application/xhtml+xml,application/xml;q=0.9,"
+               "image/avif,image/webp,*/*;q=0.8"),
+    "Accept-Language": "en-CA,en;q=0.9,en-US;q=0.8",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+    "Sec-Fetch-User": "?1",
+}
+
 CITIES = {
     "vancouver": ("America/Los_Angeles", "Vancouver"),
     "calgary":   ("America/Denver",      "Calgary"),
     "edmonton":  ("America/Denver",      "Edmonton"),
 }
 
-# (tvg_id, display, channel_no, station_id, logo)  -- channel numbers identical in all 3 cities
 CHANNELS = []
-
 for _n, _sid, _logo in [
     (1,"15376","s55596"), (2,"15384","s66112"), (3,"15386","s72810"), (4,"15388","s72824"),
     (5,"15390","s72825"), (6,"15391","s72826"), (7,"15394","s72827"), (8,"15396","s72828"),
@@ -38,7 +47,6 @@ for _n, _sid, _logo in [
     (13,"15382","s102707"), (14,"16836","s102710"),
 ]:
     CHANNELS.append((f"nhl.ci.hd.{_n}", f"NHL Centre Ice {_n} HD", 1200 + _n, _sid, _logo))
-
 for _n, _sid, _logo in [
     (1,"15375","s26197"), (2,"15383","s26198"), (3,"15385","s26199"), (4,"15387","s26200"),
     (5,"15389","s26201"), (6,"15392","s26202"), (7,"15393","s26203"), (8,"15395","s26204"),
@@ -46,8 +54,6 @@ for _n, _sid, _logo in [
     (13,"15381","s53705"), (14,"16798","s53708"),
 ]:
     CHANNELS.append((f"nhl.ci.sd.{_n}", f"NHL Centre Ice {_n}", 1100 + _n, _sid, _logo))
-
-# the "Extra" feeds are separate station records that reuse the 13 call sign
 CHANNELS.append(("nhl.ci.hd.extra", "NHL Centre Ice Extra HD", 1215, "15405", "s102707"))
 CHANNELS.append(("nhl.ci.sd.extra", "NHL Centre Ice Extra", 1115, "9162", "s53705"))
 
@@ -55,20 +61,39 @@ ITEM = re.compile(r'<div id="itemheader\d+"([^>]*)>')
 ATTR = re.compile(r'data-([a-z0-9_]+)="([^"]*)"')
 KEEP_NAMES = {"NHL Pregame", "NHL Postgame"}
 
+JAR = CookieJar()
+OPENER = build_opener(HTTPCookieProcessor(JAR))
 
-def fetch(sid, day, tz):
-    url = f"{BASE}/{sid}/{day}?tz={tz}"
-    for attempt in range(3):
+
+def get(url, referer=None, tries=3):
+    hdrs = dict(HEADERS)
+    if referer:
+        hdrs["Referer"] = referer
+    for attempt in range(tries):
         try:
-            req = Request(url, headers={"User-Agent": UA})
-            with urlopen(req, timeout=30) as r:
+            with OPENER.open(Request(url, headers=hdrs), timeout=45) as r:
                 return r.read().decode("utf-8", "replace")
         except (HTTPError, URLError, TimeoutError) as e:
-            if attempt == 2:
-                print(f"  ! {sid} {day}: {e}", file=sys.stderr)
+            if attempt == tries - 1:
+                print(f"\n  ! {url}: {e}", file=sys.stderr)
                 return None
-            time.sleep(2 * (attempt + 1))
+            time.sleep(3 * (attempt + 1))
     return None
+
+
+def warmup():
+    get(f"{SITE}/tv-listings", referer=f"{SITE}/")
+
+
+def fetch(sid, day, tz):
+    url = f"{BASE}/{sid}/{day}?" + urlencode({"tz": tz})
+    html = get(url, referer=f"{SITE}/tv-listings")
+    if html is None:
+        return None
+    if "itemheader" not in html:
+        sample = " ".join(html.split())[:180]
+        print(f"\n  ? {sid} {day}: no listings in {len(html)} bytes -> {sample}", file=sys.stderr)
+    return html
 
 
 def parse(html, tzname):
@@ -106,15 +131,17 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--city", default="vancouver", choices=CITIES)
     p.add_argument("--days", type=int, default=8)
-    p.add_argument("--delay", type=float, default=1.2)
-    p.add_argument("--out", default="epg.xml.gz", help="gzipped output path")
-    p.add_argument("--plain", default="epg.xml", help="uncompressed output path; empty string to skip")
-    p.add_argument("--fill", action="store_true", help="also emit the 'NHL Center Ice' filler blocks")
+    p.add_argument("--delay", type=float, default=1.5)
+    p.add_argument("--out", default="epg.xml.gz")
+    p.add_argument("--plain", default="epg.xml")
+    p.add_argument("--fill", action="store_true")
     args = p.parse_args()
 
     tzname, label = CITIES[args.city]
     today = datetime.now(ZoneInfo(tzname)).date()
     days = [(today + timedelta(d)).isoformat() for d in range(args.days)]
+
+    warmup()
 
     programmes = {cid: [] for cid, *_ in CHANNELS}
     total = len(CHANNELS) * len(days)
@@ -162,9 +189,9 @@ def main():
         with open(args.plain, "w", encoding="utf-8") as f:
             f.write(xml)
         written.append(args.plain)
-
     print(f"{n} programmes across {len(CHANNELS)} channels ({label}) -> {', '.join(written)}")
 
 
 if __name__ == "__main__":
+    main()
     main()
