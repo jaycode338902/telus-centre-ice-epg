@@ -115,3 +115,130 @@ def fetch(sid, name, day):
     body, final = got
     if sid not in CANON:
         final = final.split("
+?")[0].rstrip("/")
+        parts = final.split("/")
+        if parts and DATE.fullmatch(parts[-1]):
+            parts = parts[:-1]
+        CANON[sid] = "/".join(parts)
+    return body
+
+
+def page_tz(html):
+    m = TZSEL.search(html)
+    if m:
+        try:
+            ZoneInfo(m.group(1))
+            return m.group(1)
+        except Exception:
+            pass
+    return SITE_TZ
+
+
+def parse(html):
+    tz = ZoneInfo(page_tz(html))
+    out = []
+    for tag in ITEM.findall(html):
+        a = {k.lower(): v for k, v in ATTR.findall(tag)}
+        st, dur = a.get("data-st"), a.get("data-duration")
+        if not st or not dur:
+            continue
+        try:
+            start = datetime.strptime(st, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz)
+            stop = start + timedelta(minutes=int(dur))
+        except ValueError:
+            continue
+        show = a.get("data-showname", "").strip()
+        ep = a.get("data-episodetitle", "").strip()
+        is_game = a.get("data-league") == "NHL" or show.lower() in KEEP_NAMES
+        title = f"{show}: {ep}" if ep else show
+        if not title:
+            continue
+        desc = a.get("data-description", "").strip()
+        loc = a.get("data-location", "").strip()
+        if loc:
+            desc = f"{desc} ({loc})" if desc else loc
+        out.append({
+            "id": a.get("data-listingid", ""),
+            "start": start.astimezone(timezone.utc), "stop": stop.astimezone(timezone.utc),
+            "title": title, "desc": desc, "live": a.get("data-live") == "1",
+            "new": a.get("data-new_show") == "1", "game": is_game,
+        })
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--city", default="vancouver", choices=CITIES)
+    p.add_argument("--days", type=int, default=3)
+    p.add_argument("--delay", type=float, default=1.5)
+    p.add_argument("--out", default="epg.xml.gz")
+    p.add_argument("--plain", default="epg.xml")
+    p.add_argument("--fill", action="store_true")
+    p.add_argument("--hd-only", action="store_true")
+    args = p.parse_args()
+
+    tzname, label = CITIES[args.city]
+    if args.hd_only:
+        CHANNELS[:] = [c for c in CHANNELS if c[0].startswith("nhl.ci.hd")]
+
+    today = datetime.now(ZoneInfo(SITE_TZ)).date()
+    days = [(today + timedelta(d)).isoformat() for d in range(args.days)]
+
+    warmup()
+
+    programmes = {cid: [] for cid, *_ in CHANNELS}
+    seen = set()
+    total = len(CHANNELS) * len(days)
+    done = 0
+    for cid, name, no, sid, logo in CHANNELS:
+        for day in days:
+            done += 1
+            print(f"[{done}/{total}] {name} {day}", file=sys.stderr, end="\r")
+            html = fetch(sid, name, day)
+            if not html:
+                continue
+            for p_ in parse(html):
+                if p_["id"] and (cid, p_["id"]) in seen:
+                    continue
+                if p_["id"]:
+                    seen.add((cid, p_["id"]))
+                if not p_["game"] and not args.fill:
+                    continue
+                p_["channel"] = cid
+                programmes[cid].append(p_)
+            time.sleep(args.delay)
+    print(file=sys.stderr)
+
+    fmt = lambda d: d.strftime("%Y%m%d%H%M%S +0000")
+    buf = ['<?xml version="1.0" encoding="UTF-8"?>',
+           f'<tv date={quoteattr(datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S +0000"))} '
+           f'source-info-url="https://www.tvpassport.com/">']
+    for cid, name, no, sid, logo in CHANNELS:
+        buf.append(f'  <channel id="{cid}"><display-name>{escape(name)}</display-name>'
+                   f'<display-name>{escape(name)} [{no}]</display-name>'
+                   f'<icon src="https://cdn.tvpassport.com/image/station/240x135/v2/{logo}_h15_ad.png"/></channel>')
+    n = 0
+    for cid, name, no, sid, logo in CHANNELS:
+        for p_ in sorted(programmes[cid], key=lambda x: x["start"]):
+            flags = ("<live/>" if p_["live"] else "") + ("<new/>" if p_["new"] else "")
+            buf.append(
+                f'  <programme start="{fmt(p_["start"])}" stop="{fmt(p_["stop"])}" channel="{cid}">'
+                f'<title>{escape(p_["title"])}</title>'
+                + (f'<desc>{escape(p_["desc"])}</desc>' if p_["desc"] else "")
+                + flags + '</programme>')
+            n += 1
+    buf.append("</tv>")
+    xml = "\n".join(buf) + "\n"
+
+    with gzip.open(args.out, "wt", encoding="utf-8") as f:
+        f.write(xml)
+    written = [args.out]
+    if args.plain:
+        with open(args.plain, "w", encoding="utf-8") as f:
+            f.write(xml)
+        written.append(args.plain)
+    print(f"{n} programmes across {len(CHANNELS)} channels ({label}) -> {', '.join(written)}")
+
+
+if __name__ == "__main__":
+    main()
