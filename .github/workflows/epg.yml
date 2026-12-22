@@ -17,6 +17,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python build_epg.py --city ${{ inputs.city || 'vancouver' }} --days 8 --out epg.xml.gz --plain epg.xml
+        env:
+          HTTPS_PROXY: ${{ secrets.PROXY_URL }}
+          HTTP_PROXY: ${{ secrets.PROXY_URL }}
       - run: |
           git config user.name epg-bot
           git config user.email epg-bot@users.noreply.github.com
