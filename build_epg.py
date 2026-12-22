@@ -86,14 +86,20 @@ def warmup():
     get(f"{SITE}/tv-listings", referer=f"{SITE}/")
 
 
+DIAG_DONE = False
+
+
 def fetch(sid, day, tz):
+    global DIAG_DONE
     url = f"{BASE}/{sid}/{day}?" + urlencode({"tz": tz})
     html = get(url, referer=f"{SITE}/tv-listings")
     if html is None:
         return None
-    if "itemheader" not in html:
-        sample = " ".join(html.split())[:180]
-        print(f"\n  ? {sid} {day}: no listings in {len(html)} bytes -> {sample}", file=sys.stderr)
+    if not DIAG_DONE:
+        DIAG_DONE = True
+        print(f"\n--- DIAG {sid} {day}: {len(html)} bytes ---", file=sys.stderr)
+        print(" ".join(html.split())[:600], file=sys.stderr)
+        print("--- end diag ---", file=sys.stderr)
     return html
 
 
