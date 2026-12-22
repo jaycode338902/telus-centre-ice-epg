@@ -1,0 +1,83 @@
+name: diag
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: probe tvpassport
+        env:
+          PROXY_URL: ${{ secrets.PROXY_URL }}
+          HTTPS_PROXY: ${{ secrets.PROXY_URL }}
+          HTTP_PROXY: ${{ secrets.PROXY_URL }}
+        run: |
+          python - <<'PY'
+          import os, urllib.request, http.cookiejar, datetime
+          from zoneinfo import ZoneInfo
+
+          out = []
+          p = os.environ.get("PROXY_URL", "").strip()
+          if p:
+              scheme = p.split("://")[0] if "://" in p else "(none)"
+              rest = p.split("://", 1)[1] if "://" in p else p
+              cred, _, host = rest.rpartition("@")
+              masked = scheme + "://" + ("***@" if cred else "") + host
+          else:
+              scheme = "MISSING"
+              masked = "MISSING"
+          out.append("proxy scheme: " + scheme)
+          out.append("proxy host: " + masked)
+          out.append("HTTPS_PROXY set: " + str(bool(os.environ.get("HTTPS_PROXY"))))
+          out.append("urllib getproxies: " + repr(urllib.request.getproxies()))
+
+          day = datetime.datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
+          url = "https://www.tvpassport.com/tv-listings/stations/x/15376/%s?tz=America/Los_Angeles" % day
+          out.append("url: " + url)
+
+          HDR = {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+              "Accept-Language": "en-CA,en;q=0.9",
+              "Referer": "https://www.tvpassport.com/",
+          }
+
+          def grab(use_proxy):
+              cj = http.cookiejar.CookieJar()
+              cp = urllib.request.HTTPCookieProcessor(cj)
+              if use_proxy:
+                  op = urllib.request.build_opener(cp)
+              else:
+                  op = urllib.request.build_opener(cp, urllib.request.ProxyHandler({}))
+              try:
+                  r = op.open(urllib.request.Request(url, headers=HDR), timeout=60)
+                  body = r.read().decode("utf-8", "replace")
+                  return "status=%s final=%s bytes=%d" % (r.status, r.geturl(), len(body)), body
+              except Exception as e:
+                  return "ERROR %r" % (e,), ""
+
+          for label, use_proxy in (("VIA PROXY", True), ("DIRECT", False)):
+              head, body = grab(use_proxy)
+              out.append("")
+              out.append("=== %s === %s" % (label, head))
+              out.append("itemheader count: %d" % body.count('id="itemheader'))
+              out.append("first 1500 chars:")
+              out.append(body[:1500].replace("\n", " "))
+              print(label, head)
+
+          open("diag.txt", "w").write("\n".join(out))
+          PY
+
+      - name: commit diag
+        run: |
+          git config user.name "epg-bot"
+          git config user.email "epg-bot@users.noreply.github.com"
+          git add diag.txt
+          git commit -m "diag probe" || echo "nothing to commit"
+          git push
