@@ -1,1 +1,0 @@
-programmes=99 rows=198 channels=15 bytes=2305672 errors=0
