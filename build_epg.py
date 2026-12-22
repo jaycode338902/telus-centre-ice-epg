@@ -3,16 +3,22 @@
 Build an XMLTV guide for TELUS NHL Centre Ice (1101-1115 SD / 1201-1215 HD)
 from TV Passport's public listings pages.
 
-  python3 build_epg.py --city vancouver --days 8 --out epg.xml.gz --plain epg.xml
+  python3 build_epg.py --city vancouver --days 8 --hd-only --out epg.xml.gz --plain epg.xml
 
 Writes both a gzipped and a plain copy. Personal use. TV Passport is a TV Media
 Inc. property; be polite with --delay.
+
+Notes on the source:
+  * The tz query value must keep its literal slash; a percent-encoded zone
+    yields an empty grid with a 200 status.
+  * The site renders grids in its own selected zone (Eastern by default), so
+    the zone is read back out of the page rather than assumed.
+  * Grids run 06:00 to 06:00, so duplicate listings are suppressed by id.
 """
 
 import argparse, gzip, re, sys, time
 from datetime import datetime, timedelta, timezone
 from http.cookiejar import CookieJar
-from urllib.parse import urlencode
 from urllib.request import Request, build_opener, HTTPCookieProcessor
 from urllib.error import HTTPError, URLError
 from xml.sax.saxutils import escape, quoteattr
@@ -20,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 SITE = "https://www.tvpassport.com"
 BASE = f"{SITE}/tv-listings/stations/x"
+SITE_TZ = "America/New_York"
 
 HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -60,10 +67,12 @@ CHANNELS.append(("nhl.ci.sd.extra", "NHL Centre Ice Extra", 1115, "9162", "s5370
 
 ITEM = re.compile(r'<div id="itemheader\d+"([^>]*)>')
 ATTR = re.compile(r'data-([a-z0-9_]+)="([^"]*)"')
+TZSEL = re.compile(r'<option value="([A-Za-z0-9/_+\-]+)"\s+selected')
 KEEP_NAMES = {"NHL Pregame", "NHL Postgame"}
 
 JAR = CookieJar()
 OPENER = build_opener(HTTPCookieProcessor(JAR))
+BYTES = 0
 
 
 def get(url, referer=None, tries=3):
@@ -86,25 +95,28 @@ def warmup():
     get(f"{SITE}/tv-listings", referer=f"{SITE}/")
 
 
-DIAG_DONE = False
-
-
-def fetch(sid, day, tz):
-    global DIAG_DONE
-    url = f"{BASE}/{sid}/{day}?" + urlencode({"tz": tz})
+def fetch(sid, day):
+    global BYTES
+    url = f"{BASE}/{sid}/{day}?tz={SITE_TZ}"
     html = get(url, referer=f"{SITE}/tv-listings")
-    if html is None:
-        return None
-    if not DIAG_DONE:
-        DIAG_DONE = True
-        print(f"\n--- DIAG {sid} {day}: {len(html)} bytes ---", file=sys.stderr)
-        print(" ".join(html.split())[:600], file=sys.stderr)
-        print("--- end diag ---", file=sys.stderr)
+    if html:
+        BYTES += len(html)
     return html
 
 
-def parse(html, tzname):
-    tz = ZoneInfo(tzname)
+def page_tz(html):
+    m = TZSEL.search(html)
+    if m:
+        try:
+            ZoneInfo(m.group(1))
+            return m.group(1)
+        except Exception:
+            pass
+    return SITE_TZ
+
+
+def parse(html):
+    tz = ZoneInfo(page_tz(html))
     out = []
     for tag in ITEM.findall(html):
         a = dict(ATTR.findall(tag))
@@ -127,6 +139,7 @@ def parse(html, tzname):
         if loc:
             desc = f"{desc} ({loc})" if desc else loc
         out.append({
+            "id": a.get("data-listingid", ""),
             "start": start.astimezone(timezone.utc), "stop": stop.astimezone(timezone.utc),
             "title": title, "desc": desc, "live": a.get("data-live") == "1",
             "new": a.get("data-new_show") == "1", "game": is_game,
@@ -142,25 +155,34 @@ def main():
     p.add_argument("--out", default="epg.xml.gz")
     p.add_argument("--plain", default="epg.xml")
     p.add_argument("--fill", action="store_true")
+    p.add_argument("--hd-only", action="store_true")
     args = p.parse_args()
 
     tzname, label = CITIES[args.city]
-    today = datetime.now(ZoneInfo(tzname)).date()
+    if args.hd_only:
+        CHANNELS[:] = [c for c in CHANNELS if c[0].startswith("nhl.ci.hd")]
+
+    today = datetime.now(ZoneInfo(SITE_TZ)).date()
     days = [(today + timedelta(d)).isoformat() for d in range(args.days)]
 
     warmup()
 
     programmes = {cid: [] for cid, *_ in CHANNELS}
+    seen = set()
     total = len(CHANNELS) * len(days)
     done = 0
     for cid, name, no, sid, logo in CHANNELS:
         for day in days:
             done += 1
             print(f"[{done}/{total}] {name} {day}", file=sys.stderr, end="\r")
-            html = fetch(sid, day, tzname)
+            html = fetch(sid, day)
             if not html:
                 continue
-            for p_ in parse(html, tzname):
+            for p_ in parse(html):
+                if p_["id"] and (cid, p_["id"]) in seen:
+                    continue
+                if p_["id"]:
+                    seen.add((cid, p_["id"]))
                 if not p_["game"] and not args.fill:
                     continue
                 p_["channel"] = cid
@@ -196,7 +218,8 @@ def main():
         with open(args.plain, "w", encoding="utf-8") as f:
             f.write(xml)
         written.append(args.plain)
-    print(f"{n} programmes across {len(CHANNELS)} channels ({label}) -> {', '.join(written)}")
+    print(f"{n} programmes across {len(CHANNELS)} channels ({label}), "
+          f"{BYTES} bytes fetched -> {', '.join(written)}")
 
 
 if __name__ == "__main__":
